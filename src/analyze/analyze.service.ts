@@ -3,7 +3,7 @@ import { ScraperService } from '../scraper/scraper.service';
 import { ParserService } from '../parser/parser.service';
 import { GroqService } from '../groq/groq.service';
 import { GeneratorService } from '../generator/generator.service';
-import { ClassifiedStyles } from './analyze.types';
+import { Analysis, ClassifiedStyles } from './analyze.types';
 
 @Injectable()
 export class AnalyzeService {
@@ -20,18 +20,29 @@ export class AnalyzeService {
    * `{ hex, role, variable }` entries via Groq. A Groq failure propagates
    * uncaught — no partial/unclassified fallback is returned.
    *
-   * Deferred to later sprints (do NOT implement here):
-   * - Sprint 3: GeneratorService builds the downloadable ZIP and
-   *   `downloadUrl`.
-   *
-   * The full `Analysis` contract (frontend `analysis.types.ts`) is only
-   * assembled once that piece exists.
+   * After classification, GeneratorService publishes a completed archive under
+   * an opaque ID. Generation failures propagate so no partial analysis can
+   * expose a fabricated download URL.
    */
-  async analyze(url: string): Promise<ClassifiedStyles> {
+  async analyze(url: string): Promise<Analysis> {
     const rawStyles = await this.scraper.scrape(url);
     const parsed = this.parser.parse(rawStyles);
     const palette = await this.groq.analyze(parsed.palette);
+    const classifiedStyles: ClassifiedStyles = { ...parsed, palette };
+    const downloadId = await this.generator.generateZip(classifiedStyles);
 
-    return { ...parsed, palette };
+    return this.createAnalysis(url, classifiedStyles, downloadId);
+  }
+
+  private createAnalysis(
+    url: string,
+    classifiedStyles: ClassifiedStyles,
+    downloadId: string,
+  ): Analysis {
+    return {
+      ...classifiedStyles,
+      downloadUrl: `/api/download/${downloadId}`,
+      url,
+    };
   }
 }

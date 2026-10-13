@@ -9,3 +9,13 @@ import { PaletteColor } from '../groq/groq.types';
 export type ClassifiedStyles = Omit<ParsedStyles, 'palette'> & {
   palette: PaletteColor[];
 };
+
+/**
+ * Frontend-compatible result of a completed style analysis and package
+ * generation. The download URL is relative so it does not trust request host
+ * headers or disclose local archive storage.
+ */
+export interface Analysis extends ClassifiedStyles {
+  downloadUrl: string;
+  url: string;
+}
