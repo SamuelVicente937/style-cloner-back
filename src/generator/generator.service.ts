@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { createWriteStream, type ReadStream } from 'node:fs';
 import { open } from 'node:fs/promises';
-import { mkdtemp, readFile, rename, rm, stat } from 'node:fs/promises';
+import { lstat, mkdtemp, readFile, rename, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { inflateRawSync } from 'node:zlib';
@@ -108,9 +108,16 @@ export class GeneratorService implements OnModuleDestroy {
     let handle: Awaited<ReturnType<typeof open>> | undefined;
 
     try {
+      const pathStats = await lstat(record.path);
       handle = await open(record.path, 'r');
       const archiveStats = await handle.stat();
-      if (!archiveStats.isFile() || archiveStats.size !== record.size) {
+      if (
+        !pathStats.isFile() ||
+        !archiveStats.isFile() ||
+        archiveStats.size !== record.size ||
+        archiveStats.dev !== pathStats.dev ||
+        archiveStats.ino !== pathStats.ino
+      ) {
         throw new Error('Archive file changed');
       }
 
