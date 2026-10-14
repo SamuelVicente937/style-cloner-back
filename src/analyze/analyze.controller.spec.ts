@@ -7,6 +7,7 @@ import request from 'supertest';
 import { AnalyzeController } from './analyze.controller';
 import { AnalyzeService } from './analyze.service';
 import { GeneratorService } from '../generator/generator.service';
+import type { ClassifiedStyles } from './analyze.types';
 
 jest.mock('puppeteer', () => ({ __esModule: true, default: {} }));
 jest.mock('groq-sdk', () => ({ __esModule: true, default: jest.fn() }));
@@ -18,6 +19,13 @@ interface DownloadLease {
 
 const archiveId = '5a7b3f19-1a0c-4d12-8c1c-06e7c1f9a2d3';
 const archiveContents = Buffer.from('complete ZIP archive bytes');
+const classifiedStyles: ClassifiedStyles = {
+  palette: [],
+  radii: [],
+  shadows: [],
+  spacing: [],
+  typography: { families: [], sizes: [], weights: [] },
+};
 
 function parseArchive(
   response: NodeJS.ReadableStream,
@@ -83,6 +91,37 @@ describe('AnalyzeController download route', () => {
     expect(second.body).toEqual(archiveContents);
     expect(acquire).toHaveBeenNthCalledWith(1, archiveId);
     expect(acquire).toHaveBeenNthCalledWith(2, archiveId);
+  });
+
+  it('streams a real generated archive through the HTTP route', async () => {
+    const module: TestingModule = await Test.createTestingModule({
+      controllers: [AnalyzeController],
+      providers: [
+        { provide: AnalyzeService, useValue: { analyze: jest.fn() } },
+        GeneratorService,
+      ],
+    }).compile();
+    const integrationApp = module.createNestApplication();
+    await integrationApp.init();
+    const generator = module.get<GeneratorService>(GeneratorService);
+
+    try {
+      const generatedArchiveId = await generator.generateZip(classifiedStyles);
+      const response = await request(integrationApp.getHttpServer())
+        .get(`/api/download/${generatedArchiveId}`)
+        .buffer(true)
+        .parse(parseArchive)
+        .expect(200)
+        .expect('Content-Type', /application\/zip/)
+        .expect(
+          'Content-Disposition',
+          'attachment; filename="style-tokens.zip"',
+        );
+
+      expect(response.body.subarray(0, 2).toString()).toBe('PK');
+    } finally {
+      await integrationApp.close();
+    }
   });
 
   it.each([
