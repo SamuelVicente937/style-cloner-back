@@ -1,3 +1,4 @@
+import { BadGatewayException } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
 import { ConfigService } from '@nestjs/config';
 import Groq from 'groq-sdk';
@@ -8,6 +9,7 @@ interface MockChatRequest {
   model: string;
   messages: { role: string; content: string }[];
   response_format: { type: string };
+  temperature?: number;
 }
 
 interface MockChatResponse {
@@ -123,30 +125,126 @@ describe('GroqService', () => {
     expect(secondRequest.response_format.type).toBe('json_object');
   });
 
-  it('rejects with a wrapped error when both the primary and fallback Groq calls fail', async () => {
-    mockCreate.mockRejectedValue(new Error('network down'));
+  it('requests deterministic output with temperature 0', async () => {
+    mockCreate.mockResolvedValue(
+      mockCompletion(
+        JSON.stringify({
+          palette: [{ hex: '#111111', role: 'text', variable: '--color-text' }],
+        }),
+      ),
+    );
 
-    await expect(
-      service.analyze([{ hex: '#111111', sources: ['color'] }]),
-    ).rejects.toThrow(/Failed to classify palette via Groq/);
+    await service.analyze([{ hex: '#111111', sources: ['color'] }]);
+
+    expect(mockCreate.mock.calls[0][0].temperature).toBe(0);
+  });
+
+  it('retries the whole classification when a response cannot be parsed', async () => {
+    const classified = [
+      { hex: '#111111', role: 'text', variable: '--color-text' },
+    ];
+    mockCreate
+      .mockResolvedValueOnce(mockCompletion('not valid json'))
+      .mockResolvedValueOnce(
+        mockCompletion(JSON.stringify({ palette: classified })),
+      );
+
+    const result = await service.analyze([
+      { hex: '#111111', sources: ['color'] },
+    ]);
+
+    expect(result).toEqual(classified);
     expect(mockCreate).toHaveBeenCalledTimes(2);
   });
 
-  it('rejects with a wrapped error when the Groq response cannot be parsed into palette entries', async () => {
-    mockCreate.mockResolvedValue(mockCompletion('not valid json'));
+  it.each([
+    {
+      label: 'a hex that was not in the submitted palette',
+      palette: [{ hex: '#abcdef', role: 'text', variable: '--color-text' }],
+    },
+    {
+      label: 'duplicate variable names',
+      palette: [
+        { hex: '#111111', role: 'text', variable: '--color-text' },
+        { hex: '#eeeeee', role: 'background', variable: '--color-text' },
+      ],
+    },
+    {
+      label: 'the same hex classified twice',
+      palette: [
+        { hex: '#111111', role: 'text', variable: '--color-text' },
+        { hex: '#111111', role: 'border', variable: '--color-border' },
+      ],
+    },
+    {
+      label: 'an invalid CSS custom property name',
+      palette: [{ hex: '#111111', role: 'text', variable: 'color text' }],
+    },
+  ])('retries when Groq returns $label', async ({ palette }) => {
+    const classified = [
+      { hex: '#111111', role: 'text', variable: '--color-text' },
+      { hex: '#eeeeee', role: 'background', variable: '--color-background' },
+    ];
+    mockCreate
+      .mockResolvedValueOnce(mockCompletion(JSON.stringify({ palette })))
+      .mockResolvedValueOnce(
+        mockCompletion(JSON.stringify({ palette: classified })),
+      );
 
-    await expect(
-      service.analyze([{ hex: '#111111', sources: ['color'] }]),
-    ).rejects.toThrow(/Failed to classify palette via Groq/);
+    const result = await service.analyze([
+      { hex: '#111111', sources: ['color'] },
+      { hex: '#eeeeee', sources: ['background-color'] },
+    ]);
+
+    expect(result).toEqual(classified);
+    expect(mockCreate).toHaveBeenCalledTimes(2);
   });
 
-  it('rejects with a wrapped error when the Groq response is missing required fields', async () => {
+  it('normalizes hex casing to the submitted palette values', async () => {
+    mockCreate.mockResolvedValue(
+      mockCompletion(
+        JSON.stringify({
+          palette: [{ hex: '#AABBCC', role: 'text', variable: '--color-text' }],
+        }),
+      ),
+    );
+
+    const result = await service.analyze([
+      { hex: '#aabbcc', sources: ['color'] },
+    ]);
+
+    expect(result).toEqual([
+      { hex: '#aabbcc', role: 'text', variable: '--color-text' },
+    ]);
+  });
+
+  it('fails with a clear 502 after three attempts with unusable responses', async () => {
     mockCreate.mockResolvedValue(
       mockCompletion(JSON.stringify({ palette: [{ hex: '#111111' }] })),
     );
 
+    const error = await service
+      .analyze([{ hex: '#111111', sources: ['color'] }])
+      .catch((caught: unknown) => caught);
+
+    expect(error).toBeInstanceOf(BadGatewayException);
+    expect((error as BadGatewayException).getStatus()).toBe(502);
+    expect((error as BadGatewayException).message).toBe(
+      'The color classifier is temporarily unavailable. Try again in a moment.',
+    );
+    expect(mockCreate).toHaveBeenCalledTimes(3);
+  });
+
+  it('fails with the same 502 when every Groq request fails in both formats', async () => {
+    mockCreate.mockRejectedValue(new Error('network down'));
+
     await expect(
       service.analyze([{ hex: '#111111', sources: ['color'] }]),
-    ).rejects.toThrow(/Failed to classify palette via Groq/);
+    ).rejects.toThrow(
+      new BadGatewayException(
+        'The color classifier is temporarily unavailable. Try again in a moment.',
+      ),
+    );
+    expect(mockCreate).toHaveBeenCalledTimes(6);
   });
 });
