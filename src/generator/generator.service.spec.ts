@@ -47,7 +47,9 @@ describe('GeneratorService', () => {
     }).compile();
 
     service = module.get<GeneratorService>(GeneratorService);
-    outputDirectory = await mkdtemp(join(tmpdir(), 'style-cloner-generator-test-'));
+    outputDirectory = await mkdtemp(
+      join(tmpdir(), 'style-cloner-generator-test-'),
+    );
   });
 
   afterEach(async () => {
@@ -62,12 +64,11 @@ describe('GeneratorService', () => {
 
     const entries = await readZipEntries(archivePath);
 
-    expect([...entries.keys()]).toEqual([
-      'tokens.css',
-      'tokens.json',
-    ]);
+    expect([...entries.keys()]).toEqual(['tokens.css', 'tokens.json']);
 
-    const tokens = JSON.parse(entries.get('tokens.json') ?? '') as ClassifiedStyles;
+    const tokens = JSON.parse(
+      entries.get('tokens.json') ?? '',
+    ) as ClassifiedStyles;
     expect(tokens).toEqual(populatedAnalysis);
 
     const css = entries.get('tokens.css') ?? '';
@@ -109,7 +110,7 @@ describe('GeneratorService', () => {
     expect(css).not.toMatch(/--(?:color|font|spacing|radius|shadow)-/);
   });
 
-  it.each([
+  it.each<{ label: string; analysis: ClassifiedStyles }>([
     {
       label: 'duplicate palette variables',
       analysis: {
@@ -133,9 +134,7 @@ describe('GeneratorService', () => {
       label: 'invalid palette hex values',
       analysis: {
         ...populatedAnalysis,
-        palette: [
-          { hex: 'red', role: 'text', variable: '--color-text' },
-        ],
+        palette: [{ hex: 'red', role: 'text', variable: '--color-text' }],
       },
     },
     {
@@ -146,9 +145,9 @@ describe('GeneratorService', () => {
       },
     },
   ])('rejects $label before creating an archive', async ({ analysis }) => {
-    await expect(service.createArchive(analysis, outputDirectory)).rejects.toThrow(
-      'Cannot generate style token archive',
-    );
+    await expect(
+      service.createArchive(analysis, outputDirectory),
+    ).rejects.toThrow('Cannot generate style token archive');
   });
 
   describe('temporary archive lifecycle', () => {
@@ -264,7 +263,7 @@ describe('GeneratorService', () => {
       [
         'an archive missing a required entry',
         (archive: Buffer) => {
-          for (let offset = archive.indexOf('tokens.json'); offset >= 0; ) {
+          for (let offset = archive.indexOf('tokens.json'); offset >= 0;) {
             archive.write('absent.json', offset, 'utf8');
             offset = archive.indexOf('tokens.json', offset + 1);
           }
@@ -304,7 +303,10 @@ async function findGeneratedArchive(): Promise<string> {
   const entries = await readdir(tmpdir(), { withFileTypes: true });
   const archives: string[] = [];
   for (const entry of entries) {
-    if (!entry.isDirectory() || !entry.name.startsWith('style-cloner-generator-')) {
+    if (
+      !entry.isDirectory() ||
+      !entry.name.startsWith('style-cloner-generator-')
+    ) {
       continue;
     }
 
@@ -317,7 +319,10 @@ async function findGeneratedArchive(): Promise<string> {
   }
 
   const newestArchive = await Promise.all(
-    archives.map(async (path) => ({ path, modifiedAt: (await stat(path)).mtimeMs })),
+    archives.map(async (path) => ({
+      path,
+      modifiedAt: (await stat(path)).mtimeMs,
+    })),
   );
   newestArchive.sort((left, right) => right.modifiedAt - left.modifiedAt);
   if (newestArchive[0]) return newestArchive[0].path;
@@ -335,7 +340,9 @@ async function readStream(stream: NodeJS.ReadableStream): Promise<Buffer> {
   return Buffer.concat(chunks);
 }
 
-async function readZipEntries(archivePath: string): Promise<Map<string, string>> {
+async function readZipEntries(
+  archivePath: string,
+): Promise<Map<string, string>> {
   const archive = await readFile(archivePath);
   const entries = parseCentralDirectory(archive);
   const contents = new Map<string, string>();
@@ -343,8 +350,12 @@ async function readZipEntries(archivePath: string): Promise<Map<string, string>>
   for (const entry of entries) {
     const localNameLength = archive.readUInt16LE(entry.localHeaderOffset + 26);
     const localExtraLength = archive.readUInt16LE(entry.localHeaderOffset + 28);
-    const dataStart = entry.localHeaderOffset + 30 + localNameLength + localExtraLength;
-    const compressed = archive.subarray(dataStart, dataStart + entry.compressedSize);
+    const dataStart =
+      entry.localHeaderOffset + 30 + localNameLength + localExtraLength;
+    const compressed = archive.subarray(
+      dataStart,
+      dataStart + entry.compressedSize,
+    );
     const contentsBuffer =
       entry.compressionMethod === 0 ? compressed : inflateRawSync(compressed);
 
@@ -360,7 +371,9 @@ function parseCentralDirectory(archive: Buffer): ZipEntry[] {
   expect(endOfCentralDirectory).toBeGreaterThanOrEqual(0);
 
   const entryCount = archive.readUInt16LE(endOfCentralDirectory + 10);
-  const centralDirectoryOffset = archive.readUInt32LE(endOfCentralDirectory + 16);
+  const centralDirectoryOffset = archive.readUInt32LE(
+    endOfCentralDirectory + 16,
+  );
   const entries: ZipEntry[] = [];
   let offset = centralDirectoryOffset;
 
@@ -373,7 +386,11 @@ function parseCentralDirectory(archive: Buffer): ZipEntry[] {
     const extraLength = archive.readUInt16LE(offset + 30);
     const commentLength = archive.readUInt16LE(offset + 32);
     const localHeaderOffset = archive.readUInt32LE(offset + 42);
-    const name = archive.toString('utf8', offset + 46, offset + 46 + nameLength);
+    const name = archive.toString(
+      'utf8',
+      offset + 46,
+      offset + 46 + nameLength,
+    );
 
     entries.push({
       name,
