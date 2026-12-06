@@ -4,7 +4,8 @@ import { ScraperService } from '../scraper/scraper.service';
 import { ParserService, ParsedStyles } from '../parser/parser.service';
 import { GroqService } from '../groq/groq.service';
 import { GeneratorService } from '../generator/generator.service';
-import { PaletteColor } from '../groq/groq.types';
+import type { PaletteColor } from '../groq/groq.types';
+import type { Analysis, ClassifiedStyles } from './analyze.types';
 
 // `ScraperService`/`GroqService` are DI-mocked below, but importing their
 // real classes still pulls in `puppeteer`/`groq-sdk` at module load time.
@@ -40,12 +41,27 @@ describe('AnalyzeService', () => {
     { hex: '#111111', role: 'text', variable: '--color-text' },
     { hex: '#eeeeee', role: 'background', variable: '--color-background' },
   ];
+  const generatedArchiveId = '5a7b3f19-1a0c-4d12-8c1c-06e7c1f9a2d3';
+  const classifiedStyles: ClassifiedStyles = {
+    palette: classifiedPalette,
+    typography: parsedStyles.typography,
+    spacing: parsedStyles.spacing,
+    radii: parsedStyles.radii,
+    shadows: parsedStyles.shadows,
+  };
+  const expectedAnalysis = (url: string): Analysis => ({
+    ...classifiedStyles,
+    downloadUrl: `/api/download/${generatedArchiveId}`,
+    url,
+  });
 
   beforeEach(async () => {
     mockScraper = { scrape: jest.fn().mockResolvedValue(rawStyles) };
     mockParser = { parse: jest.fn().mockReturnValue(parsedStyles) };
     mockGroq = { analyze: jest.fn().mockResolvedValue(classifiedPalette) };
-    mockGenerator = { generateZip: jest.fn() };
+    mockGenerator = {
+      generateZip: jest.fn().mockResolvedValue(generatedArchiveId),
+    };
 
     const module: TestingModule = await Test.createTestingModule({
       providers: [
@@ -77,16 +93,10 @@ describe('AnalyzeService', () => {
     expect(parseOrder).toBeLessThan(analyzeOrder);
   });
 
-  it('returns the classified palette while passing typography/spacing/radii/shadows through unchanged', async () => {
+  it('returns the submitted URL, classified palette, normalized groups, and download URL', async () => {
     const result = await service.analyze('https://example.com');
 
-    expect(result).toEqual({
-      palette: classifiedPalette,
-      typography: parsedStyles.typography,
-      spacing: parsedStyles.spacing,
-      radii: parsedStyles.radii,
-      shadows: parsedStyles.shadows,
-    });
+    expect(result).toEqual(expectedAnalysis('https://example.com'));
   });
 
   it('propagates a GroqService rejection to the caller instead of falling back to the raw palette', async () => {
@@ -98,5 +108,41 @@ describe('AnalyzeService', () => {
     await expect(service.analyze('https://example.com')).rejects.toThrow(
       'Failed to classify palette via Groq: network down',
     );
+
+    expect(mockGenerator.generateZip).not.toHaveBeenCalled();
+  });
+
+  it('generates an archive after classification and returns the complete download contract', async () => {
+    const result = await service.analyze('https://example.com/styles');
+
+    expect(result).toEqual(expectedAnalysis('https://example.com/styles'));
+    expect(mockGenerator.generateZip).toHaveBeenCalledWith(classifiedStyles);
+    expect(mockGroq.analyze.mock.invocationCallOrder[0]).toBeLessThan(
+      mockGenerator.generateZip.mock.invocationCallOrder[0],
+    );
+  });
+
+  it('does not generate an archive when scraping fails', async () => {
+    mockScraper.scrape.mockRejectedValue(new Error('Unable to scrape target'));
+
+    await expect(service.analyze('https://example.com')).rejects.toThrow(
+      'Unable to scrape target',
+    );
+
+    expect(mockParser.parse).not.toHaveBeenCalled();
+    expect(mockGroq.analyze).not.toHaveBeenCalled();
+    expect(mockGenerator.generateZip).not.toHaveBeenCalled();
+  });
+
+  it('propagates generation failure without returning a download contract', async () => {
+    mockGenerator.generateZip.mockRejectedValue(
+      new Error('Cannot generate style token archive'),
+    );
+
+    await expect(service.analyze('https://example.com')).rejects.toThrow(
+      'Cannot generate style token archive',
+    );
+
+    expect(mockGenerator.generateZip).toHaveBeenCalledWith(classifiedStyles);
   });
 });
