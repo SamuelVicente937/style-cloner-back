@@ -110,7 +110,32 @@ describe('GeneratorService', () => {
     expect(css).not.toMatch(/--(?:color|font|spacing|radius|shadow)-/);
   });
 
+  it('keeps semi-transparent #rrggbbaa palette colors produced by the parser', async () => {
+    const analysis: ClassifiedStyles = {
+      ...populatedAnalysis,
+      palette: [
+        ...populatedAnalysis.palette,
+        { hex: '#000eff80', role: 'accent', variable: '--color-overlay' },
+      ],
+    };
+
+    const archivePath = await service.createArchive(analysis, outputDirectory);
+
+    const entries = await readZipEntries(archivePath);
+    expect(entries.get('tokens.css')).toContain('--color-overlay: #000eff80;');
+    expect(
+      JSON.parse(entries.get('tokens.json') ?? '') as ClassifiedStyles,
+    ).toEqual(analysis);
+  });
+
   it.each<{ label: string; analysis: ClassifiedStyles }>([
+    {
+      label: 'palette hex values that are neither 6 nor 8 digits',
+      analysis: {
+        ...populatedAnalysis,
+        palette: [{ hex: '#1234567', role: 'text', variable: '--color-text' }],
+      },
+    },
     {
       label: 'duplicate palette variables',
       analysis: {
