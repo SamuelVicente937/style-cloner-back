@@ -1,4 +1,12 @@
-import { mkdir, mkdtemp, readFile, readdir, rm, stat } from 'node:fs/promises';
+import {
+  mkdir,
+  mkdtemp,
+  readFile,
+  readdir,
+  rm,
+  stat,
+  writeFile,
+} from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { inflateRawSync } from 'node:zlib';
@@ -244,6 +252,31 @@ describe('GeneratorService', () => {
 
       await rm(archivePath);
       await mkdir(archivePath);
+
+      await expect(lifecycleService.acquire(archiveId)).rejects.toThrow(
+        'Archive unavailable',
+      );
+      await lifecycleService.onModuleDestroy();
+    });
+
+    it.each([
+      ['a truncated archive', (archive: Buffer) => archive.subarray(0, 4)],
+      [
+        'an archive missing a required entry',
+        (archive: Buffer) => {
+          for (let offset = archive.indexOf('tokens.json'); offset >= 0; ) {
+            archive.write('absent.json', offset, 'utf8');
+            offset = archive.indexOf('tokens.json', offset + 1);
+          }
+          return archive;
+        },
+      ],
+    ])('evicts $label before streaming it', async (_label, mutateArchive) => {
+      const lifecycleService = new GeneratorService();
+      const archiveId = await lifecycleService.generateZip(populatedAnalysis);
+      const archivePath = await findGeneratedArchive();
+
+      await writeFile(archivePath, mutateArchive(await readFile(archivePath)));
 
       await expect(lifecycleService.acquire(archiveId)).rejects.toThrow(
         'Archive unavailable',
