@@ -23,7 +23,28 @@
 
 ## Description
 
-[Nest](https://github.com/nestjs/nest) framework TypeScript starter repository.
+Style-Cloner's NestJS API scrapes styles, parses tokens, classifies palette colors with Groq, and generates downloadable ZIP archives.
+
+### Local configuration
+
+Copy `.env.example` to `.env` and supply your own `GROQ_API_KEY`. `PORT` defaults to 3000. `FRONTEND_URL` is the single browser origin allowed by CORS (default `http://localhost:5173`); use no trailing slash or path. CORS is not authentication and does not validate scrape targets.
+
+- `POST /api/analyze` accepts `{ "url": "https://example.com" }`.
+- `GET /api/download/:id` downloads a generated archive containing `tokens.css` and `tokens.json`.
+- `downloadUrl` is relative to the backend origin, not the frontend origin.
+- `/` has no route and returns 404; there is no starter greeting endpoint.
+
+### Verification
+
+```bash
+bun run build
+bunx --no-install tsc --noEmit --incremental false
+bunx --no-install eslint "src/**/*.ts" "test/**/*.ts"
+bun run test -- --runInBand --coverage=false
+bun run test:e2e -- --runInBand
+```
+
+The production build excludes specs, so run the separate typecheck. Unit and e2e tests mock external Puppeteer/Groq calls; passing them does not verify live scraping or API credentials. The `lint` script applies fixes; use the check-only command above when inspecting changes.
 
 ## Project setup
 
