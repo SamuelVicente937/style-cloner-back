@@ -1,38 +1,93 @@
-<p align="center">
-  <a href="http://nestjs.com/" target="blank"><img src="https://nestjs.com/img/logo-small.svg" width="120" alt="Nest Logo" /></a>
-</p>
+# Style-Cloner API
 
-[circleci-image]: https://img.shields.io/circleci/build/github/nestjs/nest/master?token=abc123def456
-[circleci-url]: https://circleci.com/gh/nestjs/nest
+NestJS API that reads a live website's computed styles and turns them into reusable design tokens: a classified color palette, typography, spacing, radii and shadows, exported as `tokens.css` and `tokens.json`.
 
-  <p align="center">A progressive <a href="http://nodejs.org" target="_blank">Node.js</a> framework for building efficient and scalable server-side applications.</p>
-    <p align="center">
-<a href="https://www.npmjs.com/~nestjscore" target="_blank"><img src="https://img.shields.io/npm/v/@nestjs/core.svg" alt="NPM Version" /></a>
-<a href="https://www.npmjs.com/~nestjscore" target="_blank"><img src="https://img.shields.io/npm/l/@nestjs/core.svg" alt="Package License" /></a>
-<a href="https://www.npmjs.com/~nestjscore" target="_blank"><img src="https://img.shields.io/npm/dm/@nestjs/common.svg" alt="NPM Downloads" /></a>
-<a href="https://circleci.com/gh/nestjs/nest" target="_blank"><img src="https://img.shields.io/circleci/build/github/nestjs/nest/master" alt="CircleCI" /></a>
-<a href="https://discord.gg/G7Qnnhy" target="_blank"><img src="https://img.shields.io/badge/discord-online-brightgreen.svg" alt="Discord"/></a>
-<a href="https://opencollective.com/nest#backer" target="_blank"><img src="https://opencollective.com/nest/backers/badge.svg" alt="Backers on Open Collective" /></a>
-<a href="https://opencollective.com/nest#sponsor" target="_blank"><img src="https://opencollective.com/nest/sponsors/badge.svg" alt="Sponsors on Open Collective" /></a>
-  <a href="https://paypal.me/kamilmysliwiec" target="_blank"><img src="https://img.shields.io/badge/Donate-PayPal-ff3f59.svg" alt="Donate us"/></a>
-    <a href="https://opencollective.com/nest#sponsor"  target="_blank"><img src="https://img.shields.io/badge/Support%20us-Open%20Collective-41B883.svg" alt="Support us"></a>
-  <a href="https://twitter.com/nestframework" target="_blank"><img src="https://img.shields.io/twitter/follow/nestframework.svg?style=social&label=Follow" alt="Follow us on Twitter"></a>
-</p>
-  <!--[![Backers on Open Collective](https://opencollective.com/nest/backers/badge.svg)](https://opencollective.com/nest#backer)
-  [![Sponsors on Open Collective](https://opencollective.com/nest/sponsors/badge.svg)](https://opencollective.com/nest#sponsor)-->
+The web client lives in the sibling repository [style-cloner-front](https://github.com/SamuelVicente937/style-cloner-front).
 
-## Description
+## What it does (and what it doesn't)
 
-Style-Cloner's NestJS API scrapes styles, parses tokens, classifies palette colors with Groq, and generates downloadable ZIP archives.
+Style-Cloner extracts a site's **design system**, not the site itself.
 
-### Local configuration
+- **Does:** opens the URL in a real headless browser (Puppeteer), samples up to 25 elements per selector (`body`, `h1`–`h6`, `p`, `a`, `button`, `header`, `nav`, `main`, `section`, `article`, `footer`, `div`), reads their computed `color`, `background-color`, `border-color`, `box-shadow`, `font-family`, `font-size`, `font-weight`, `margin`, `padding` and `border-radius`, and asks Groq to assign each color a semantic role (`primary`, `background`, `text`, …).
+- **Doesn't:** copy HTML, layout, images, icons, font files or scripts; capture `:hover`/animation/responsive states; crawl other pages of the site; or access pages behind a login.
 
-Copy `.env.example` to `.env` and supply your own `GROQ_API_KEY`. `PORT` defaults to 3000. `FRONTEND_URL` is the single browser origin allowed by CORS (default `http://localhost:5173`); use no trailing slash or path. CORS is not authentication and does not validate scrape targets.
+## Pipeline
 
-- `POST /api/analyze` accepts `{ "url": "https://example.com" }`.
-- `GET /api/download/:id` downloads a generated archive containing `tokens.css` and `tokens.json`.
-- `downloadUrl` is relative to the backend origin, not the frontend origin.
-- `/` has no route and returns 404; there is no starter greeting endpoint.
+```text
+POST /api/analyze
+  └─ scraper    Puppeteer, networkidle2, 30 s timeout
+  └─ parser     PostCSS + colord: dedupe and normalize values
+  └─ groq       classify palette colors into roles (openai/gpt-oss-20b)
+  └─ generator  build tokens.css + tokens.json into a ZIP (kept 15 min)
+GET /api/download/:id
+```
+
+Groq output is validated against the submitted palette and retried up to 3 times. If every attempt fails, the API answers `502` with a user-facing message.
+
+## Requirements
+
+- [Bun](https://bun.sh) (the repo uses `bun.lock`)
+- A [Groq API key](https://console.groq.com/keys)
+- Chromium is downloaded by Puppeteer on install
+
+## Setup
+
+```bash
+bun install
+cp .env.example .env   # then set GROQ_API_KEY
+bun run start:dev      # http://localhost:3000
+```
+
+| Variable       | Default                 | Description                                                                 |
+| -------------- | ----------------------- | --------------------------------------------------------------------------- |
+| `GROQ_API_KEY` | none (required)         | Groq API key used to classify the palette.                                  |
+| `PORT`         | `3000`                  | Port the API listens on.                                                    |
+| `FRONTEND_URL` | `http://localhost:5173` | The single browser origin allowed by CORS. No trailing slash or path.       |
+
+CORS is not authentication and does not validate scrape targets.
+
+## API
+
+### `POST /api/analyze`
+
+```json
+{ "url": "https://example.com" }
+```
+
+Response:
+
+```json
+{
+  "url": "https://example.com",
+  "palette": [{ "hex": "#2f5bff", "role": "primary", "variable": "--color-primary" }],
+  "typography": { "families": ["Inter"], "sizes": ["16px"], "weights": [400, 700] },
+  "spacing": ["8px", "16px"],
+  "radii": ["4px"],
+  "shadows": [],
+  "downloadUrl": "/api/download/3f2b8c1e-8d4a-4c7b-9e2f-1a2b3c4d5e6f"
+}
+```
+
+`downloadUrl` is relative to the backend origin, not the frontend origin.
+
+### `GET /api/download/:id`
+
+Returns `style-tokens.zip` with `tokens.css` and `tokens.json`. The link expires 15 minutes after the analysis; afterwards it returns `404`.
+
+`/` has no route and returns `404`.
+
+## Scripts
+
+| Command              | What it does                          |
+| -------------------- | ------------------------------------- |
+| `bun run start:dev`  | Start in watch mode                   |
+| `bun run build`      | Compile to `dist/`                    |
+| `bun run start:prod` | Run the compiled build                |
+| `bun run test`       | Unit tests (Jest)                     |
+| `bun run test:e2e`   | End-to-end tests over HTTP            |
+| `bun run test:cov`   | Unit tests with coverage              |
+| `bun run lint`       | ESLint **with `--fix`** (mutates files) |
+| `bun run format`     | Prettier write                        |
 
 ### Verification
 
@@ -44,76 +99,17 @@ bun run test -- --runInBand --coverage=false
 bun run test:e2e -- --runInBand
 ```
 
-The production build excludes specs, so run the separate typecheck. Unit and e2e tests mock external Puppeteer/Groq calls; passing them does not verify live scraping or API credentials. The `lint` script applies fixes; use the check-only command above when inspecting changes.
+The production build excludes specs, so run the separate typecheck. Unit and e2e tests mock Puppeteer and Groq; passing them does not verify live scraping or API credentials.
 
-## Project setup
+## Project structure
 
-```bash
-$ bun install
+```text
+src/
+  analyze/     POST /api/analyze and GET /api/download/:id
+  scraper/     Puppeteer style sampling
+  parser/      value normalization and deduplication
+  groq/        palette role classification
+  generator/   tokens.css / tokens.json and the temporary ZIP registry
+  configure-app.ts  CORS setup shared by main.ts and e2e tests
+test/          e2e specs
 ```
-
-## Compile and run the project
-
-```bash
-# development
-$ bun run start
-
-# watch mode
-$ bun run start:dev
-
-# production mode
-$ bun run start:prod
-```
-
-## Run tests
-
-```bash
-# unit tests
-$ bun run test
-
-# e2e tests
-$ bun run test:e2e
-
-# test coverage
-$ bun run test:cov
-```
-
-## Deployment
-
-When you're ready to deploy your NestJS application to production, there are some key steps you can take to ensure it runs as efficiently as possible. Check out the [deployment documentation](https://docs.nestjs.com/deployment) for more information.
-
-If you are looking for a cloud-based platform to deploy your NestJS application, check out [Mau](https://mau.nestjs.com), our official platform for deploying NestJS applications on AWS. Mau makes deployment straightforward and fast, requiring just a few simple steps:
-
-```bash
-$ bun install -g @nestjs/mau
-$ mau deploy
-```
-
-With Mau, you can deploy your application in just a few clicks, allowing you to focus on building features rather than managing infrastructure.
-
-## Resources
-
-Check out a few resources that may come in handy when working with NestJS:
-
-- Visit the [NestJS Documentation](https://docs.nestjs.com) to learn more about the framework.
-- For questions and support, please visit our [Discord channel](https://discord.gg/G7Qnnhy).
-- To dive deeper and get more hands-on experience, check out our official video [courses](https://courses.nestjs.com/).
-- Deploy your application to AWS with the help of [NestJS Mau](https://mau.nestjs.com) in just a few clicks.
-- Visualize your application graph and interact with the NestJS application in real-time using [NestJS Devtools](https://devtools.nestjs.com).
-- Need help with your project (part-time to full-time)? Check out our official [enterprise support](https://enterprise.nestjs.com).
-- To stay in the loop and get updates, follow us on [X](https://x.com/nestframework) and [LinkedIn](https://linkedin.com/company/nestjs).
-- Looking for a job, or have a job to offer? Check out our official [Jobs board](https://jobs.nestjs.com).
-
-## Support
-
-Nest is an MIT-licensed open source project. It can grow thanks to the sponsors and support by the amazing backers. If you'd like to join them, please [read more here](https://docs.nestjs.com/support).
-
-## Stay in touch
-
-- Author - [Kamil Myśliwiec](https://twitter.com/kammysliwiec)
-- Website - [https://nestjs.com](https://nestjs.com/)
-- Twitter - [@nestframework](https://twitter.com/nestframework)
-
-## License
-
-Nest is [MIT licensed](https://github.com/nestjs/nest/blob/master/LICENSE).
