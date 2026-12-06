@@ -40,7 +40,8 @@ interface DownloadLease {
 const ARCHIVE_ENTRY_NAMES = ['tokens.css', 'tokens.json'] as const;
 const ARCHIVE_TTL_MS = 15 * 60 * 1_000;
 const CLEANUP_INTERVAL_MS = 60 * 1_000;
-const HEX_COLOR_PATTERN = /^#[0-9a-f]{6}$/i;
+// #rrggbb, or #rrggbbaa for semi-transparent colors (colord's toHex() output).
+const HEX_COLOR_PATTERN = /^#(?:[0-9a-f]{6}|[0-9a-f]{8})$/i;
 const CSS_CUSTOM_PROPERTY_PATTERN = /^--[A-Za-z_][A-Za-z0-9_-]*$/;
 const UNSAFE_CSS_VALUE_PATTERN = /[;{}]|\/\*|\*\/|[\r\n]|!important/i;
 const UUID_PATTERN =
