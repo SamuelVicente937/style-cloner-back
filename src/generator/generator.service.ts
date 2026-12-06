@@ -43,7 +43,8 @@ const CLEANUP_INTERVAL_MS = 60 * 1_000;
 const HEX_COLOR_PATTERN = /^#[0-9a-f]{6}$/i;
 const CSS_CUSTOM_PROPERTY_PATTERN = /^--[A-Za-z_][A-Za-z0-9_-]*$/;
 const UNSAFE_CSS_VALUE_PATTERN = /[;{}]|\/\*|\*\/|[\r\n]|!important/i;
-const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+const UUID_PATTERN =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const CSS_LENGTH_PATTERN =
   /^(?:0|[-+]?(?:\d+|\d*\.\d+)(?:px|rem|em|%|vh|vw|vmin|vmax|ch|ex|cm|mm|in|pt|pc)|(?:calc|min|max|clamp)\([^{};]+\))$/;
 const CSS_SHADOW_PATTERN =
@@ -64,7 +65,8 @@ export class GeneratorService implements OnModuleDestroy {
   }
 
   async generateZip(analysis: ClassifiedStyles): Promise<string> {
-    if (this.shuttingDown) throw new Error('Cannot generate style token archive');
+    if (this.shuttingDown)
+      throw new Error('Cannot generate style token archive');
 
     const directory = await this.getArchiveDirectory();
     let archivePath: string | undefined;
@@ -127,7 +129,11 @@ export class GeneratorService implements OnModuleDestroy {
       record.streams.add(stream);
       let releasePromise: Promise<void> | undefined;
       const release = (): Promise<void> => {
-        releasePromise ??= this.release(record, stream, handle as NonNullable<typeof handle>);
+        releasePromise ??= this.release(
+          record,
+          stream,
+          handle as NonNullable<typeof handle>,
+        );
         return releasePromise;
       };
 
@@ -294,7 +300,9 @@ function assertValidCssValues(
   matchesGrammar: (value: string) => boolean,
   errorMessage: string,
 ): void {
-  if (values.some((value) => !isSafeCssValue(value) || !matchesGrammar(value))) {
+  if (
+    values.some((value) => !isSafeCssValue(value) || !matchesGrammar(value))
+  ) {
     throw new Error(errorMessage);
   }
 }
@@ -323,7 +331,9 @@ function renderCss(analysis: ClassifiedStyles): string {
     ]),
     renderSection(
       'spacing',
-      analysis.spacing.map((value, index) => `--spacing-${index + 1}: ${value};`),
+      analysis.spacing.map(
+        (value, index) => `--spacing-${index + 1}: ${value};`,
+      ),
     ),
     renderSection(
       'radii',
@@ -331,7 +341,9 @@ function renderCss(analysis: ClassifiedStyles): string {
     ),
     renderSection(
       'shadows',
-      analysis.shadows.map((value, index) => `--shadow-${index + 1}: ${value};`),
+      analysis.shadows.map(
+        (value, index) => `--shadow-${index + 1}: ${value};`,
+      ),
     ),
   ];
 
@@ -347,6 +359,8 @@ function renderSection(name: string, declarations: string[]): string {
 }
 
 function escapeCssString(value: string): string {
+  // CSS strings must escape control characters as well as quotes and slashes.
+  // eslint-disable-next-line no-control-regex -- Matching controls here is intentional.
   return value.replace(/[\0-\x1F\x7F"\\]/g, (character) => {
     if (character === '"') return '\\"';
     if (character === '\\') return '\\\\';
@@ -405,8 +419,13 @@ async function validateArchive(
   }
 
   for (const entry of entries) {
-    if (readZipEntry(archive, entry).toString('utf8') !== expectedContents.get(entry.name)) {
-      throw new Error('Archive entry does not match the generated token content');
+    if (
+      readZipEntry(archive, entry).toString('utf8') !==
+      expectedContents.get(entry.name)
+    ) {
+      throw new Error(
+        'Archive entry does not match the generated token content',
+      );
     }
   }
 }
@@ -415,7 +434,12 @@ function validateDownloadArchive(archive: Buffer): void {
   const entries = parseCentralDirectory(archive);
   if (
     entries.length !== ARCHIVE_ENTRY_NAMES.length ||
-    entries.some((entry) => !ARCHIVE_ENTRY_NAMES.includes(entry.name as (typeof ARCHIVE_ENTRY_NAMES)[number]))
+    entries.some(
+      (entry) =>
+        !ARCHIVE_ENTRY_NAMES.includes(
+          entry.name as (typeof ARCHIVE_ENTRY_NAMES)[number],
+        ),
+    )
   ) {
     throw new Error('Archive does not contain the required entries');
   }
@@ -427,7 +451,10 @@ function validateDownloadArchive(archive: Buffer): void {
 
 function parseCentralDirectory(archive: Buffer): ZipEntry[] {
   const endOfCentralDirectory = archive.lastIndexOf(Buffer.from('PK\x05\x06'));
-  if (endOfCentralDirectory < 0 || endOfCentralDirectory + 22 > archive.length) {
+  if (
+    endOfCentralDirectory < 0 ||
+    endOfCentralDirectory + 22 > archive.length
+  ) {
     throw new Error('Archive has no central directory');
   }
 
@@ -436,7 +463,10 @@ function parseCentralDirectory(archive: Buffer): ZipEntry[] {
   const entries: ZipEntry[] = [];
 
   for (let index = 0; index < entryCount; index += 1) {
-    if (offset + 46 > archive.length || archive.readUInt32LE(offset) !== 0x02014b50) {
+    if (
+      offset + 46 > archive.length ||
+      archive.readUInt32LE(offset) !== 0x02014b50
+    ) {
       throw new Error('Archive central directory is invalid');
     }
 
@@ -444,7 +474,8 @@ function parseCentralDirectory(archive: Buffer): ZipEntry[] {
     const extraLength = archive.readUInt16LE(offset + 30);
     const commentLength = archive.readUInt16LE(offset + 32);
     const nextOffset = offset + 46 + nameLength + extraLength + commentLength;
-    if (nextOffset > archive.length) throw new Error('Archive entry exceeds bounds');
+    if (nextOffset > archive.length)
+      throw new Error('Archive entry exceeds bounds');
 
     entries.push({
       compressedSize: archive.readUInt32LE(offset + 20),
@@ -472,7 +503,8 @@ function readZipEntry(archive: Buffer, entry: ZipEntry): Buffer {
   const extraLength = archive.readUInt16LE(localHeaderOffset + 28);
   const contentStart = localHeaderOffset + 30 + nameLength + extraLength;
   const contentEnd = contentStart + entry.compressedSize;
-  if (contentEnd > archive.length) throw new Error('Archive entry exceeds bounds');
+  if (contentEnd > archive.length)
+    throw new Error('Archive entry exceeds bounds');
 
   const compressed = archive.subarray(contentStart, contentEnd);
   const content =

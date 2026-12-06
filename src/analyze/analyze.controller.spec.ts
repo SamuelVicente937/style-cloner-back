@@ -2,8 +2,10 @@ import { NotFoundException } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
 import type { INestApplication } from '@nestjs/common';
 import { get } from 'node:http';
+import type { Server } from 'node:http';
 import { PassThrough, Readable } from 'node:stream';
 import request from 'supertest';
+import type { Response } from 'supertest';
 import { AnalyzeController } from './analyze.controller';
 import { AnalyzeService } from './analyze.service';
 import { GeneratorService } from '../generator/generator.service';
@@ -28,7 +30,7 @@ const classifiedStyles: ClassifiedStyles = {
 };
 
 function parseArchive(
-  response: NodeJS.ReadableStream,
+  response: Response,
   callback: (error: Error | null, body: Buffer) => void,
 ): void {
   const chunks: Buffer[] = [];
@@ -38,18 +40,20 @@ function parseArchive(
 }
 
 describe('AnalyzeController download route', () => {
-  let app: INestApplication;
+  let app: INestApplication<Server>;
   let acquire: jest.Mock<Promise<DownloadLease>, [string]>;
 
   const createLease = (
     stream = Readable.from([archiveContents]),
   ): DownloadLease => ({
-    release: jest.fn().mockResolvedValue(undefined),
+    release: jest.fn<Promise<void>, []>().mockResolvedValue(undefined),
     stream,
   });
 
   beforeEach(async () => {
-    acquire = jest.fn().mockResolvedValue(createLease());
+    acquire = jest
+      .fn<Promise<DownloadLease>, [string]>()
+      .mockResolvedValue(createLease());
 
     const module: TestingModule = await Test.createTestingModule({
       controllers: [AnalyzeController],
@@ -101,7 +105,8 @@ describe('AnalyzeController download route', () => {
         GeneratorService,
       ],
     }).compile();
-    const integrationApp = module.createNestApplication();
+    const integrationApp =
+      module.createNestApplication<INestApplication<Server>>();
     await integrationApp.init();
     const generator = module.get<GeneratorService>(GeneratorService);
 
@@ -118,7 +123,8 @@ describe('AnalyzeController download route', () => {
           'attachment; filename="style-tokens.zip"',
         );
 
-      expect(response.body.subarray(0, 2).toString()).toBe('PK');
+      const body = response.body as Buffer;
+      expect(body.subarray(0, 2).toString()).toBe('PK');
     } finally {
       await integrationApp.close();
     }
@@ -150,9 +156,9 @@ describe('AnalyzeController download route', () => {
       resolveFirstAcquisition = resolve;
     });
     acquire
-      .mockImplementationOnce(async () => {
+      .mockImplementationOnce(() => {
         resolveFirstAcquisition();
-        return firstLease;
+        return Promise.resolve(firstLease);
       })
       .mockRejectedValueOnce(new NotFoundException('Archive unavailable'));
 
@@ -199,8 +205,9 @@ describe('AnalyzeController download route', () => {
     const released = new Promise<void>((resolve) => {
       resolveRelease = resolve;
     });
-    lease.release.mockImplementation(async () => {
+    lease.release.mockImplementation(() => {
       resolveRelease();
+      return Promise.resolve();
     });
     acquire.mockResolvedValueOnce(lease);
     await app.listen(0);
