@@ -1,9 +1,11 @@
 import { randomUUID } from 'node:crypto';
-import { createWriteStream } from 'node:fs';
-import { readFile, rename, rm } from 'node:fs/promises';
+import { createWriteStream, type ReadStream } from 'node:fs';
+import { open } from 'node:fs/promises';
+import { mkdtemp, readFile, rename, rm, stat } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { inflateRawSync } from 'node:zlib';
-import { Injectable } from '@nestjs/common';
+import { Injectable, OnModuleDestroy } from '@nestjs/common';
 import archiver from 'archiver';
 import type { ClassifiedStyles } from '../analyze/analyze.types';
 
@@ -20,20 +22,142 @@ interface ZipEntry {
   uncompressedSize: number;
 }
 
+interface ArchiveRecord {
+  activeLeases: number;
+  expiresAt: number;
+  id: string;
+  path: string;
+  retired: boolean;
+  size: number;
+  streams: Set<ReadStream>;
+}
+
+interface DownloadLease {
+  release(): Promise<void>;
+  stream: ReadStream;
+}
+
 const ARCHIVE_ENTRY_NAMES = ['tokens.css', 'tokens.json'] as const;
+const ARCHIVE_TTL_MS = 15 * 60 * 1_000;
+const CLEANUP_INTERVAL_MS = 60 * 1_000;
 const HEX_COLOR_PATTERN = /^#[0-9a-f]{6}$/i;
 const CSS_CUSTOM_PROPERTY_PATTERN = /^--[A-Za-z_][A-Za-z0-9_-]*$/;
 const UNSAFE_CSS_VALUE_PATTERN = /[;{}]|\/\*|\*\/|[\r\n]|!important/i;
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const CSS_LENGTH_PATTERN =
   /^(?:0|[-+]?(?:\d+|\d*\.\d+)(?:px|rem|em|%|vh|vw|vmin|vmax|ch|ex|cm|mm|in|pt|pc)|(?:calc|min|max|clamp)\([^{};]+\))$/;
 const CSS_SHADOW_PATTERN =
   /^(?:inset\s+)?(?:0|[-+]?(?:\d+|\d*\.\d+)(?:px|rem|em|%))\s+(?:0|[-+]?(?:\d+|\d*\.\d+)(?:px|rem|em|%))(?:\s+(?:0|[-+]?(?:\d+|\d*\.\d+)(?:px|rem|em|%))){0,2}(?:\s+(?:#[0-9a-f]{3,8}|(?:rgba?|hsla?)\([^)]*\)))?$/i;
 
 @Injectable()
-export class GeneratorService {
-  async generateZip(_analysis: Record<string, unknown>): Promise<string> {
-    // TODO Sprint 3 — generate files and zip
-    throw new Error('Not implemented');
+export class GeneratorService implements OnModuleDestroy {
+  private readonly archives = new Map<string, ArchiveRecord>();
+  private readonly cleanupTimer: NodeJS.Timeout;
+  private archiveDirectory?: string;
+  private shuttingDown = false;
+
+  constructor() {
+    this.cleanupTimer = setInterval(() => {
+      void this.cleanupExpired();
+    }, CLEANUP_INTERVAL_MS);
+    this.cleanupTimer.unref();
+  }
+
+  async generateZip(analysis: ClassifiedStyles): Promise<string> {
+    if (this.shuttingDown) throw new Error('Cannot generate style token archive');
+
+    const directory = await this.getArchiveDirectory();
+    let archivePath: string | undefined;
+
+    try {
+      archivePath = await this.createArchive(analysis, directory);
+      const archiveStats = await stat(archivePath);
+      if (!archiveStats.isFile() || archiveStats.size === 0) {
+        throw new Error('Generated archive is invalid');
+      }
+
+      const id = randomUUID();
+      this.archives.set(id, {
+        activeLeases: 0,
+        expiresAt: Date.now() + ARCHIVE_TTL_MS,
+        id,
+        path: archivePath,
+        retired: false,
+        size: archiveStats.size,
+        streams: new Set(),
+      });
+      return id;
+    } catch {
+      if (archivePath) await this.removeArchive(archivePath);
+      throw new Error('Cannot generate style token archive');
+    }
+  }
+
+  async acquire(id: string): Promise<DownloadLease> {
+    if (!UUID_PATTERN.test(id) || this.shuttingDown) {
+      throwArchiveUnavailable();
+    }
+
+    const record = this.archives.get(id);
+    if (!record || record.retired || record.expiresAt <= Date.now()) {
+      if (record) await this.retire(record);
+      throwArchiveUnavailable();
+    }
+
+    record.activeLeases += 1;
+    let handle: Awaited<ReturnType<typeof open>> | undefined;
+
+    try {
+      handle = await open(record.path, 'r');
+      const archiveStats = await handle.stat();
+      if (!archiveStats.isFile() || archiveStats.size !== record.size) {
+        throw new Error('Archive file changed');
+      }
+
+      const archive = await handle.readFile();
+      validateDownloadArchive(archive);
+      const stream = handle.createReadStream({ autoClose: false, start: 0 });
+      record.streams.add(stream);
+      let releasePromise: Promise<void> | undefined;
+      const release = (): Promise<void> => {
+        releasePromise ??= this.release(record, stream, handle as NonNullable<typeof handle>);
+        return releasePromise;
+      };
+
+      stream.once('close', () => {
+        void release();
+      });
+      return { release, stream };
+    } catch {
+      await handle?.close();
+      await this.retire(record);
+      await this.releaseReservation(record);
+      throwArchiveUnavailable();
+    }
+  }
+
+  async onModuleDestroy(): Promise<void> {
+    this.shuttingDown = true;
+    clearInterval(this.cleanupTimer);
+    const records = [...this.archives.values()];
+    const closures = records.flatMap((record) =>
+      [...record.streams].map(
+        (stream) =>
+          new Promise<void>((resolve) => {
+            if (stream.destroyed) resolve();
+            else stream.once('close', resolve);
+          }),
+      ),
+    );
+    for (const record of records) {
+      for (const stream of record.streams) stream.destroy();
+    }
+    await Promise.all(closures);
+    await Promise.all(records.map((record) => this.retire(record)));
+    if (this.archiveDirectory) {
+      await rm(this.archiveDirectory, { force: true, recursive: true });
+      this.archiveDirectory = undefined;
+    }
   }
 
   /**
@@ -62,6 +186,52 @@ export class GeneratorService {
       throw new Error('Cannot generate style token archive');
     }
   }
+
+  private async getArchiveDirectory(): Promise<string> {
+    this.archiveDirectory ??= await mkdtemp(
+      join(tmpdir(), 'style-cloner-generator-'),
+    );
+    return this.archiveDirectory;
+  }
+
+  private async cleanupExpired(): Promise<void> {
+    const expired = [...this.archives.values()].filter(
+      (record) => record.expiresAt <= Date.now(),
+    );
+    await Promise.all(expired.map((record) => this.retire(record)));
+  }
+
+  private async retire(record: ArchiveRecord): Promise<void> {
+    record.retired = true;
+    this.archives.delete(record.id);
+    if (record.activeLeases === 0) await this.removeArchive(record.path);
+  }
+
+  private async release(
+    record: ArchiveRecord,
+    stream: ReadStream,
+    handle: Awaited<ReturnType<typeof open>>,
+  ): Promise<void> {
+    stream.destroy();
+    record.streams.delete(stream);
+    await handle.close();
+    await this.releaseReservation(record);
+  }
+
+  private async releaseReservation(record: ArchiveRecord): Promise<void> {
+    record.activeLeases = Math.max(0, record.activeLeases - 1);
+    if (record.retired && record.activeLeases === 0) {
+      await this.removeArchive(record.path);
+    }
+  }
+
+  private async removeArchive(path: string): Promise<void> {
+    await rm(path, { force: true }).catch(() => undefined);
+  }
+}
+
+function throwArchiveUnavailable(): never {
+  throw new Error('Archive unavailable');
 }
 
 function serializeTokens(analysis: ClassifiedStyles): SerializedTokens {
@@ -231,6 +401,20 @@ async function validateArchive(
     if (readZipEntry(archive, entry).toString('utf8') !== expectedContents.get(entry.name)) {
       throw new Error('Archive entry does not match the generated token content');
     }
+  }
+}
+
+function validateDownloadArchive(archive: Buffer): void {
+  const entries = parseCentralDirectory(archive);
+  if (
+    entries.length !== ARCHIVE_ENTRY_NAMES.length ||
+    entries.some((entry) => !ARCHIVE_ENTRY_NAMES.includes(entry.name as (typeof ARCHIVE_ENTRY_NAMES)[number]))
+  ) {
+    throw new Error('Archive does not contain the required entries');
+  }
+
+  for (const entry of entries) {
+    readZipEntry(archive, entry);
   }
 }
 

@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { inflateRawSync } from 'node:zlib';
@@ -142,7 +142,165 @@ describe('GeneratorService', () => {
       'Cannot generate style token archive',
     );
   });
+
+  describe('temporary archive lifecycle', () => {
+    const completionTime = 1_700_000_000_000;
+    let now: jest.SpyInstance<number, []>;
+
+    beforeEach(() => {
+      now = jest.spyOn(Date, 'now').mockReturnValue(completionTime);
+    });
+
+    afterEach(() => {
+      now.mockRestore();
+    });
+
+    it('publishes an opaque ID only after completion and allows repeatable downloads', async () => {
+      const lifecycleService = new GeneratorService();
+      const archiveId = await lifecycleService.generateZip(populatedAnalysis);
+
+      expect(archiveId).toMatch(
+        /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i,
+      );
+
+      const firstLease = await lifecycleService.acquire(archiveId);
+      const secondLease = await lifecycleService.acquire(archiveId);
+
+      await expect(readStream(firstLease.stream)).resolves.toEqual(
+        await readStream(secondLease.stream),
+      );
+      await Promise.all([firstLease.release(), secondLease.release()]);
+      await lifecycleService.onModuleDestroy();
+    });
+
+    it('rejects unknown, malformed, and path-like IDs without exposing storage details', async () => {
+      const lifecycleService = new GeneratorService();
+
+      for (const id of [
+        '4ed8d3ba-8d91-4da6-8a64-07b8e1ed1b4d',
+        'not-a-uuid',
+        '../tokens.zip',
+        '%2e%2e%2ftokens.zip',
+      ]) {
+        await expect(lifecycleService.acquire(id)).rejects.toThrow(
+          'Archive unavailable',
+        );
+      }
+
+      await lifecycleService.onModuleDestroy();
+    });
+
+    it('expires an archive at the exact completion-based TTL boundary', async () => {
+      const lifecycleService = new GeneratorService();
+      const archiveId = await lifecycleService.generateZip(populatedAnalysis);
+
+      now.mockReturnValue(completionTime + 899_999);
+      const validLease = await lifecycleService.acquire(archiveId);
+      await validLease.release();
+
+      now.mockReturnValue(completionTime + 900_000);
+      await expect(lifecycleService.acquire(archiveId)).rejects.toThrow(
+        'Archive unavailable',
+      );
+      await lifecycleService.onModuleDestroy();
+    });
+
+    it('keeps an acquired lease readable while expiry rejects later acquisitions', async () => {
+      const lifecycleService = new GeneratorService();
+      const archiveId = await lifecycleService.generateZip(populatedAnalysis);
+      const lease = await lifecycleService.acquire(archiveId);
+
+      now.mockReturnValue(completionTime + 900_000);
+      await expect(lifecycleService.acquire(archiveId)).rejects.toThrow(
+        'Archive unavailable',
+      );
+      await expect(readStream(lease.stream)).resolves.toEqual(
+        expect.any(Buffer),
+      );
+      await lease.release();
+      await lifecycleService.onModuleDestroy();
+    });
+
+    it('evicts a missing registered archive instead of serving another file', async () => {
+      const lifecycleService = new GeneratorService();
+      const archiveId = await lifecycleService.generateZip(populatedAnalysis);
+      const archivePath = await findGeneratedArchive();
+
+      await rm(archivePath);
+
+      await expect(lifecycleService.acquire(archiveId)).rejects.toThrow(
+        'Archive unavailable',
+      );
+      await expect(lifecycleService.acquire(archiveId)).rejects.toThrow(
+        'Archive unavailable',
+      );
+      await lifecycleService.onModuleDestroy();
+    });
+
+    it('rejects a non-regular replacement without exposing its filesystem path', async () => {
+      const lifecycleService = new GeneratorService();
+      const archiveId = await lifecycleService.generateZip(populatedAnalysis);
+      const archivePath = await findGeneratedArchive();
+
+      await rm(archivePath);
+      await mkdir(archivePath);
+
+      await expect(lifecycleService.acquire(archiveId)).rejects.toThrow(
+        'Archive unavailable',
+      );
+      await lifecycleService.onModuleDestroy();
+    });
+
+    it('retire active leases during shutdown and prevents future acquisitions', async () => {
+      const lifecycleService = new GeneratorService();
+      const archiveId = await lifecycleService.generateZip(populatedAnalysis);
+      const lease = await lifecycleService.acquire(archiveId);
+
+      await lifecycleService.onModuleDestroy();
+
+      await expect(lifecycleService.acquire(archiveId)).rejects.toThrow(
+        'Archive unavailable',
+      );
+      expect((lease.stream as { destroyed: boolean }).destroyed).toBe(true);
+      await lease.release();
+    });
+  });
 });
+
+async function findGeneratedArchive(): Promise<string> {
+  const entries = await readdir(tmpdir(), { withFileTypes: true });
+  const archives: string[] = [];
+  for (const entry of entries) {
+    if (!entry.isDirectory() || !entry.name.startsWith('style-cloner-generator-')) {
+      continue;
+    }
+
+    const privatePath = join(tmpdir(), entry.name);
+    const files = await readdir(privatePath, { withFileTypes: true });
+    const archive = files.find(
+      (file) => file.isFile() && file.name.endsWith('.zip'),
+    );
+    if (archive) archives.push(join(privatePath, archive.name));
+  }
+
+  const newestArchive = await Promise.all(
+    archives.map(async (path) => ({ path, modifiedAt: (await stat(path)).mtimeMs })),
+  );
+  newestArchive.sort((left, right) => right.modifiedAt - left.modifiedAt);
+  if (newestArchive[0]) return newestArchive[0].path;
+
+  throw new Error('Expected a generated archive');
+}
+
+async function readStream(stream: NodeJS.ReadableStream): Promise<Buffer> {
+  const chunks: Buffer[] = [];
+
+  for await (const chunk of stream) {
+    chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+  }
+
+  return Buffer.concat(chunks);
+}
 
 async function readZipEntries(archivePath: string): Promise<Map<string, string>> {
   const archive = await readFile(archivePath);
